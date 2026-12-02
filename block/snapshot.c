@@ -31,6 +31,7 @@
 #include "qobject/qstring.h"
 #include "qemu/option.h"
 #include "system/block-backend.h"
+#include "system/replay.h"
 
 QemuOptsList internal_snapshot_opts = {
     .name = "snapshot",
@@ -327,7 +328,8 @@ int bdrv_snapshot_goto(BlockDriverState *bs,
 
 /**
  * Delete an internal snapshot by @snapshot_id and @name.
- * @bs: block device used in the operation, must be drained
+ * @bs: block device used in the operation, must be drained unless
+ *      record/replay is enabled
  * @snapshot_id: unique snapshot ID, or NULL
  * @name: snapshot name, or NULL
  * @errp: location to store error
@@ -358,7 +360,11 @@ int bdrv_snapshot_delete(BlockDriverState *bs,
 
     GLOBAL_STATE_CODE();
 
-    assert(bs->quiesce_counter > 0);
+    /*
+     * Callers drain with bdrv_drain_all_begin(), which quiesces nothing
+     * under record/replay, as waiting for the I/O to finish could hang.
+     */
+    assert(bs->quiesce_counter > 0 || replay_events_enabled());
 
     if (!drv) {
         error_setg(errp, "Device '%s' has no medium",
