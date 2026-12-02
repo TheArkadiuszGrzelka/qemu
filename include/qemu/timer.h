@@ -653,6 +653,25 @@ static inline void timer_free(QEMUTimer *ts)
 void timer_mod_ns(QEMUTimer *ts, int64_t expire_time);
 
 /**
+ * timer_restore_ns:
+ * @ts: the timer
+ * @expire_time: the expiry time in nanoseconds
+ *
+ * Re-arm a timer to expire at @expire_time when restoring state saved by
+ * timer_put(), that is VMSTATE_TIMER and VMSTATE_TIMER_PTR fields.  Unlike
+ * timer_mod_ns(), a QEMU_CLOCK_VIRTUAL timer that has already expired
+ * stays in the timer list in replay mode, so that it fires at its
+ * recorded checkpoint; in record mode it behaves as timer_mod_ns().
+ *
+ * Only for the migration code: device code, including post_load hooks,
+ * must use timer_mod_ns() or timer_mod().
+ *
+ * This function is thread-safe but the timer and its timer list must not be
+ * freed while this function is running.
+ */
+void timer_restore_ns(QEMUTimer *ts, int64_t expire_time);
+
+/**
  * timer_mod_anticipate_ns:
  * @ts: the timer
  * @expire_time: the expiry time in nanoseconds

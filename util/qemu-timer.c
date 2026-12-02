@@ -396,7 +396,8 @@ static void timer_fire(CPUState *cpu, run_on_cpu_data data)
 }
 
 static bool timer_mod_ns_locked(QEMUTimerList *timer_list,
-                                QEMUTimer *ts, int64_t expire_time)
+                                QEMUTimer *ts, int64_t expire_time,
+                                bool restore)
 {
     QEMUTimer **pt, *t;
 
@@ -412,8 +413,18 @@ static bool timer_mod_ns_locked(QEMUTimerList *timer_list,
      * non-determinism.
      *
      * Convert such timers to CPU work in order to avoid it.
+     *
+     * A timer restored from a snapshot in replay is not armed anew: it was
+     * pending in the timer list when the state was saved, and the log
+     * holds the CHECKPOINT_CLOCK_VIRTUAL at which it fired from there.
+     * Put it back in the list, or nothing consumes that checkpoint and the
+     * replay hangs.  In record, the log holds no checkpoint for a timer
+     * restored by loadvm or an incoming migration, and firing it from the
+     * list would race CPU work queued by post_load hooks, so it is
+     * converted as above.
      */
     if (replay_mode != REPLAY_MODE_NONE &&
+        !(restore && replay_mode == REPLAY_MODE_PLAY) &&
         timer_list->clock->type == QEMU_CLOCK_VIRTUAL &&
         !(ts->attributes & QEMU_TIMER_ATTR_EXTERNAL) &&
         expire_time <= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) {
@@ -455,21 +466,34 @@ void timer_del(QEMUTimer *ts)
     }
 }
 
-/* modify the current timer so that it will be fired when current_time
-   >= expire_time. The corresponding callback will be called. */
-void timer_mod_ns(QEMUTimer *ts, int64_t expire_time)
+static void timer_mod_ns_common(QEMUTimer *ts, int64_t expire_time,
+                                bool restore)
 {
     QEMUTimerList *timer_list = ts->timer_list;
     bool rearm;
 
     qemu_mutex_lock(&timer_list->active_timers_lock);
     timer_del_locked(timer_list, ts);
-    rearm = timer_mod_ns_locked(timer_list, ts, expire_time);
+    rearm = timer_mod_ns_locked(timer_list, ts, expire_time, restore);
     qemu_mutex_unlock(&timer_list->active_timers_lock);
 
     if (rearm) {
         timerlist_rearm(timer_list);
     }
+}
+
+/*
+ * modify the current timer so that it will be fired when current_time
+ * >= expire_time. The corresponding callback will be called.
+ */
+void timer_mod_ns(QEMUTimer *ts, int64_t expire_time)
+{
+    timer_mod_ns_common(ts, expire_time, false);
+}
+
+void timer_restore_ns(QEMUTimer *ts, int64_t expire_time)
+{
+    timer_mod_ns_common(ts, expire_time, true);
 }
 
 /* modify the current timer so that it will be fired when current_time
@@ -485,7 +509,7 @@ void timer_mod_anticipate_ns(QEMUTimer *ts, int64_t expire_time)
             if (ts->expire_time != -1) {
                 timer_del_locked(timer_list, ts);
             }
-            rearm = timer_mod_ns_locked(timer_list, ts, expire_time);
+            rearm = timer_mod_ns_locked(timer_list, ts, expire_time, false);
         } else {
             rearm = false;
         }
