@@ -14,9 +14,25 @@
 #include "replay-internal.h"
 #include "qemu/error-report.h"
 
+static __thread unsigned int vmstate_save_depth;
+
+void replay_vmstate_save_begin(void)
+{
+    vmstate_save_depth++;
+}
+
+void replay_vmstate_save_end(void)
+{
+    assert(vmstate_save_depth);
+    vmstate_save_depth--;
+}
+
 int64_t replay_save_clock(ReplayClockKind kind, int64_t clock,
                           int64_t raw_icount)
 {
+    if (vmstate_save_depth) {
+        return clock;
+    }
     g_assert(replay_file);
     g_assert(replay_mutex_locked());
 
@@ -27,6 +43,11 @@ int64_t replay_save_clock(ReplayClockKind kind, int64_t clock,
     replay_advance_current_icount(raw_icount);
     replay_put_event(EVENT_CLOCK + kind);
     replay_put_qword(clock);
+    /*
+     * A snapshot carries the cached values: a replay that loads it and
+     * reads the clock before the log has a new value gets this one.
+     */
+    qatomic_set(&replay_state.cached_clock[kind], clock);
 
     return clock;
 }
@@ -42,12 +63,19 @@ void replay_read_next_clock(ReplayClockKind kind)
     replay_check_error();
     replay_finish_event();
 
-    replay_state.cached_clock[read_kind] = clock;
+    qatomic_set(&replay_state.cached_clock[read_kind], clock);
 }
 
 /*! Reads next clock event from the input. */
 int64_t replay_read_clock(ReplayClockKind kind, int64_t raw_icount)
 {
+    if (vmstate_save_depth) {
+        /*
+         * No replay mutex here: a save in the migration setup phase runs
+         * with only the BQL while a vCPU may update the cache.
+         */
+        return qatomic_read(&replay_state.cached_clock[kind]);
+    }
     g_assert(replay_file && replay_mutex_locked());
 
     replay_advance_current_icount(raw_icount);

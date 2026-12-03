@@ -24,10 +24,10 @@ class ReplayMigrate(QemuSystemTest):
     file must also load into a new VM.  Record/replay refuses the
     auto-converge and x-colo capabilities.
 
-    The RTC runs on the virtual clock.  The PL031 reads its clock when
-    its state is saved; with the default host clock, that read goes into
-    the record, and a replay that does not save at the same point waits
-    for it forever.
+    The RTC keeps the default host clock, which record/replay records
+    and replays.  The PL031 reads it when its state is saved; that read
+    must stay out of the record, or a replay that does not save at the
+    same point waits for it forever.
     """
 
     timeout = 90
@@ -62,7 +62,7 @@ class ReplayMigrate(QemuSystemTest):
         if mode:
             icount += ',rr=%s,rrfile=%s' % (mode, self.replay_path)
         vm.add_args('-nodefaults', '-net', 'none', '-kernel', self.kernel,
-                    '-rtc', 'clock=vm', '-icount', icount, *args)
+                    '-icount', icount, *args)
         vm.launch()
         # pylint: disable=protected-access
         vm._qmp.settimeout(self.QMP_TIMEOUT)
