@@ -23,6 +23,7 @@
 #include "block/graph-lock.h"
 #include "block/block.h"
 #include "block/block_int.h"
+#include "system/replay.h"
 
 /* Dummy lock object to use for Thread Safety Analysis (TSA) */
 BdrvGraphLock graph_lock;
@@ -123,7 +124,13 @@ void no_coroutine_fn bdrv_graph_wrlock(void)
     assert(!qatomic_read(&has_writer));
     assert(!qemu_in_coroutine());
 
-    bool need_drain = wrlock_quiesced_counter == 0;
+    /*
+     * Not under record/replay, as before: this drain only keeps new I/O
+     * from starving the writer, and its callbacks, such as pausing and
+     * resuming block jobs, would run on every write lock.  Callers that
+     * need the nodes quiesced drain them.
+     */
+    bool need_drain = wrlock_quiesced_counter == 0 && !replay_events_enabled();
 
     if (need_drain) {
         /*

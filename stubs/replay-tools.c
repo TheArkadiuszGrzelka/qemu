@@ -7,6 +7,11 @@ bool replay_events_enabled(void)
     return false;
 }
 
+bool replay_can_snapshot(void)
+{
+    return true;
+}
+
 int64_t replay_save_clock(ReplayClockKind kind,
                           int64_t clock, int64_t raw_icount)
 {

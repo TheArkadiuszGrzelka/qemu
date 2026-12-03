@@ -457,20 +457,83 @@ static void bdrv_drain_assert_idle(BlockDriverState *bs)
 
 unsigned int bdrv_drain_all_count = 0;
 
+/*
+ * Under record/replay, blkreplay holds each request after its I/O until
+ * the vCPU reaches the request's replay event.  A drain cannot wait for
+ * that: the vCPU is stopped or needs the locks the main loop holds.  A held
+ * request stays in flight on the holding node and on every node above it,
+ * and the parents of those nodes, such as a block job doing I/O through
+ * the holding node, may wait for it too.
+ */
+
+/* Return true if a completion waits for its replay event */
+static bool GRAPH_RDLOCK bdrv_replay_held_any(void)
+{
+    BlockDriverState *bs = NULL;
+
+    if (!replay_events_enabled()) {
+        return false;
+    }
+    /*
+     * The other completions that record/replay holds, such as that of a
+     * BlockBackend request that completed at once, wait as queued events.
+     */
+    if (!replay_can_snapshot()) {
+        return true;
+    }
+    while ((bs = bdrv_next_all_states(bs))) {
+        if (bs->drv && bs->drv->bdrv_replay_holds_requests &&
+            bs->drv->bdrv_replay_holds_requests(bs)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Return true if @bs or a node below it holds a request */
+static bool GRAPH_RDLOCK bdrv_replay_holds(BlockDriverState *bs)
+{
+    BdrvChild *child;
+
+    if (bs->drv && bs->drv->bdrv_replay_holds_requests &&
+        bs->drv->bdrv_replay_holds_requests(bs)) {
+        return true;
+    }
+    QLIST_FOREACH(child, &bs->children, next) {
+        if (bdrv_replay_holds(child->bs)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool bdrv_drain_all_poll(void)
 {
     BlockDriverState *bs = NULL;
     bool result = false;
+    bool held;
 
     GLOBAL_STATE_CODE();
     GRAPH_RDLOCK_GUARD_MAINLOOP();
+
+    /*
+     * While a request is held, wait for the requests in flight on the
+     * nodes that do not hold one, below the holding node included, but
+     * not for the parents of those nodes, which may wait for the held
+     * request.  They are quiesced all the same.
+     */
+    held = bdrv_replay_held_any();
 
     /*
      * bdrv_drain_poll() can't make changes to the graph and we hold the BQL,
      * so iterating bdrv_next_all_states() is safe.
      */
     while ((bs = bdrv_next_all_states(bs))) {
-        result |= bdrv_drain_poll(bs, NULL, true);
+        if (!held) {
+            result |= bdrv_drain_poll(bs, NULL, true);
+        } else if (!bdrv_replay_holds(bs)) {
+            result |= !!qatomic_read(&bs->in_flight);
+        }
     }
 
     return result;
@@ -487,20 +550,16 @@ static bool bdrv_drain_all_poll(void)
  *
  * NOTE: no new block jobs or BlockDriverStates can be created between
  * the bdrv_drain_all_begin() and bdrv_drain_all_end() calls.
+ *
+ * Under record/replay, bdrv_drain_all_begin() does not wait for requests
+ * that blkreplay holds until their replay event, nor for the other
+ * requests on the nodes those occupy and for the parents of those nodes,
+ * such as block jobs; see bdrv_drain_all_poll().  All nodes are quiesced.
  */
 void bdrv_drain_all_begin_nopoll(void)
 {
     BlockDriverState *bs = NULL;
     GLOBAL_STATE_CODE();
-
-    /*
-     * bdrv queue is managed by record/replay,
-     * waiting for finishing the I/O requests may
-     * be infinite
-     */
-    if (replay_events_enabled()) {
-        return;
-    }
 
     /* AIO_WAIT_WHILE() with a NULL context can only be called from the main
      * loop AioContext, so make sure we're in the main context. */
@@ -518,18 +577,10 @@ void bdrv_drain_all_begin_nopoll(void)
 void coroutine_mixed_fn bdrv_drain_all_begin(void)
 {
     BlockDriverState *bs = NULL;
+    bool held;
 
     if (qemu_in_coroutine()) {
         bdrv_co_yield_to_drain(NULL, true, NULL, true);
-        return;
-    }
-
-    /*
-     * bdrv queue is managed by record/replay,
-     * waiting for finishing the I/O requests may
-     * be infinite
-     */
-    if (replay_events_enabled()) {
         return;
     }
 
@@ -538,9 +589,15 @@ void coroutine_mixed_fn bdrv_drain_all_begin(void)
     /* Now poll the in-flight requests */
     AIO_WAIT_WHILE_UNLOCKED(NULL, bdrv_drain_all_poll());
 
+    bdrv_graph_rdlock_main_loop();
+    held = bdrv_replay_held_any();
     while ((bs = bdrv_next_all_states(bs))) {
-        bdrv_drain_assert_idle(bs);
+        /* A request held for record/replay is still in flight */
+        if (!held || !bdrv_replay_holds(bs)) {
+            bdrv_drain_assert_idle(bs);
+        }
     }
+    bdrv_graph_rdunlock_main_loop();
 }
 
 void bdrv_drain_all_end_quiesce(BlockDriverState *bs)
@@ -560,15 +617,6 @@ void bdrv_drain_all_end(void)
     BlockDriverState *bs = NULL;
     GLOBAL_STATE_CODE();
 
-    /*
-     * bdrv queue is managed by record/replay,
-     * waiting for finishing the I/O requests may
-     * be endless
-     */
-    if (replay_events_enabled()) {
-        return;
-    }
-
     while ((bs = bdrv_next_all_states(bs))) {
         bdrv_do_drained_end(bs, NULL);
     }
@@ -581,6 +629,15 @@ void bdrv_drain_all_end(void)
 void bdrv_drain_all(void)
 {
     GLOBAL_STATE_CODE();
+
+    /*
+     * Under record/replay, stopping the VM must not wait for I/O
+     * (c8aa7895eb); no caller needs the nodes quiesced after this returns.
+     */
+    if (replay_events_enabled()) {
+        return;
+    }
+
     bdrv_drain_all_begin();
     bdrv_drain_all_end();
 }
