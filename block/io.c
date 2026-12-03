@@ -345,8 +345,14 @@ static void coroutine_fn bdrv_co_yield_to_drain(BlockDriverState *bs,
         bdrv_inc_in_flight(bs);
     }
 
-    replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
-                                     bdrv_co_drain_bh_cb, &data);
+    /*
+     * Not a record/replay event: this BH only moves the drain to the main
+     * loop and completes no guest I/O.  Queued for record/replay, it would
+     * wait for the vCPU thread, which never runs it while the VM is
+     * stopped, and a replay has it in the log only at the same icount.
+     */
+    aio_bh_schedule_oneshot(qemu_get_aio_context(),
+                            bdrv_co_drain_bh_cb, &data);
 
     qemu_coroutine_yield();
     /* If we are resumed from some other event (such as an aio completion or a
