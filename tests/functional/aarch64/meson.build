@@ -42,6 +42,7 @@ tests_aarch64_system_thorough = [
   'raspi3',
   'raspi4',
   'replay',
+  'replay_block_drain',
   'reverse_debug',
   'rme_virt',
   'rme_sbsaref',
