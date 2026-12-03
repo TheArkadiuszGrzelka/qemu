@@ -28,6 +28,7 @@
 #include "qapi/qobject-output-visitor.h"
 #include "qobject/qdict.h"
 #include "qobject/qnull.h"
+#include "system/replay.h"
 #include "system/runstate.h"
 #include "migration/colo.h"
 #include "migration/cpr.h"
@@ -624,6 +625,25 @@ bool migrate_caps_check(bool *old_caps, bool *new_caps, Error **errp)
 {
     ERRP_GUARD();
     MigrationIncomingState *mis = migration_incoming_get_current();
+
+    /*
+     * Both read clocks that record/replay records or replays from the
+     * migration thread, at points that depend on host timing: the
+     * throttle timers of auto-converge, and COLO, which also stops the
+     * VM there.  The record would depend on the migration.
+     */
+    if (replay_mode != REPLAY_MODE_NONE) {
+        if (new_caps[MIGRATION_CAPABILITY_AUTO_CONVERGE]) {
+            error_setg(errp, "Capability 'auto-converge' is not supported "
+                       "with record/replay");
+            return false;
+        }
+        if (new_caps[MIGRATION_CAPABILITY_X_COLO]) {
+            error_setg(errp, "Capability 'x-colo' is not supported "
+                       "with record/replay");
+            return false;
+        }
+    }
 
 #ifdef CONFIG_REPLICATION
     if (new_caps[MIGRATION_CAPABILITY_X_COLO]) {
