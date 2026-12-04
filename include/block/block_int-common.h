@@ -381,6 +381,13 @@ struct BlockDriver {
     void (*bdrv_drain_end)(BlockDriverState *bs);
 
     /**
+     * Under record/replay, return true if @bs holds requests that complete
+     * only when the vCPU reaches their replay event.  A drain does not
+     * wait for @bs and the nodes above it while it does.
+     */
+    bool (*bdrv_replay_holds_requests)(BlockDriverState *bs);
+
+    /**
      * Try to get @bs's logical and physical block size.
      * On success, store them in @bsz and return zero.
      * On failure, return negative errno.
