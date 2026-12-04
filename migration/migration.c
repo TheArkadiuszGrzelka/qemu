@@ -21,6 +21,7 @@
 #include "exec.h"
 #include "file.h"
 #include "system/runstate.h"
+#include "system/replay.h"
 #include "system/system.h"
 #include "system/cpu-throttle.h"
 #include "ram.h"
@@ -2660,6 +2661,11 @@ static int postcopy_start(MigrationState *ms, Error **errp)
     }
 
     trace_postcopy_start();
+    /*
+     * Stopping the VM under record/replay needs the replay mutex, taken
+     * before the BQL.
+     */
+    replay_mutex_lock();
     bql_lock();
     trace_postcopy_start_set_run();
 
@@ -2802,6 +2808,7 @@ static int postcopy_start(MigrationState *ms, Error **errp)
                       MIGRATION_STATUS_POSTCOPY_ACTIVE);
 
     bql_unlock();
+    replay_mutex_unlock();
 
     return ret;
 
@@ -2812,6 +2819,7 @@ fail:
         migrate_set_state(&ms->state, ms->state, MIGRATION_STATUS_FAILING);
     }
     bql_unlock();
+    replay_mutex_unlock();
     return -1;
 }
 
@@ -2861,9 +2869,15 @@ static bool migration_switchover_prepare(MigrationState *s)
     /* Update [POSTCOPY_]ACTIVE to PRE_SWITCHOVER */
     migrate_set_state(&s->state, s->state, MIGRATION_STATUS_PRE_SWITCHOVER);
     bql_unlock();
+    /*
+     * Under record/replay the caller holds the replay mutex too; the
+     * main loop needs it to run migrate-continue.
+     */
+    replay_mutex_unlock();
 
     qemu_event_wait(&s->pause_event);
 
+    replay_mutex_lock();
     bql_lock();
     /*
      * After BQL released and retaken, the state can be CANCELLING if it
@@ -2922,6 +2936,7 @@ static bool migration_completion_precopy(MigrationState *s, Error **errp)
 {
     bool ret = false;
 
+    replay_mutex_lock();
     bql_lock();
 
     if (!migrate_mode_is_cpr()) {
@@ -2940,6 +2955,7 @@ static bool migration_completion_precopy(MigrationState *s, Error **errp)
     ret = qemu_savevm_state_complete_precopy(s, errp);
 out_unlock:
     bql_unlock();
+    replay_mutex_unlock();
     return ret;
 }
 
@@ -3517,6 +3533,11 @@ static void migration_iteration_finish(MigrationState *s)
 {
     Error *local_err = NULL;
 
+    /*
+     * vm_start() below and the notifiers run main loop code; under
+     * record/replay that needs the replay mutex, taken before the BQL.
+     */
+    replay_mutex_lock();
     bql_lock();
 
     /*
@@ -3588,6 +3609,7 @@ static void migration_iteration_finish(MigrationState *s)
 
     migration_bh_schedule(migration_cleanup_bh, s);
     bql_unlock();
+    replay_mutex_unlock();
 }
 
 static void bg_migration_iteration_finish(MigrationState *s)
@@ -3725,7 +3747,7 @@ static void qemu_savevm_wait_unplug(MigrationState *s, int old_state,
 static void *migration_thread(void *opaque)
 {
     MigrationState *s = opaque;
-    int64_t setup_start = qemu_clock_get_ms(QEMU_CLOCK_HOST);
+    int64_t setup_start = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     MigThrError thr_error;
     bool urgent = false;
     Error *local_err = NULL;
@@ -3802,7 +3824,7 @@ static void *migration_thread(void *opaque)
         goto out;
     }
 
-    s->setup_time = qemu_clock_get_ms(QEMU_CLOCK_HOST) - setup_start;
+    s->setup_time = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - setup_start;
 
     trace_migration_thread_setup_complete();
 
@@ -3880,7 +3902,7 @@ static void *bg_migration_thread(void *opaque)
 
     migration_rate_set(RATE_LIMIT_DISABLED);
 
-    setup_start = qemu_clock_get_ms(QEMU_CLOCK_HOST);
+    setup_start = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     /*
      * We want to save vmstate for the moment when migration has been
      * initiated but also we want to save RAM content while VM is running.
@@ -3921,10 +3943,15 @@ static void *bg_migration_thread(void *opaque)
         goto fail;
     }
 
-    s->setup_time = qemu_clock_get_ms(QEMU_CLOCK_HOST) - setup_start;
+    s->setup_time = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - setup_start;
 
     trace_migration_thread_setup_complete();
 
+    /*
+     * Stopping the VM under record/replay needs the replay mutex, taken
+     * before the BQL.
+     */
+    replay_mutex_lock();
     bql_lock();
 
     if (migration_stop_vm(s, RUN_STATE_PAUSED)) {
@@ -3959,6 +3986,7 @@ static void *bg_migration_thread(void *opaque)
      */
     migration_bh_schedule(bg_migration_vm_start_bh, s);
     bql_unlock();
+    replay_mutex_unlock();
 
     while (migration_is_active()) {
         MigIterateState iter_state = bg_migration_iteration_run(s);
@@ -3985,6 +4013,7 @@ static void *bg_migration_thread(void *opaque)
 
 fail_with_bql:
     bql_unlock();
+    replay_mutex_unlock();
 
 fail:
     /* local_err is guaranteed to be set when reaching here */

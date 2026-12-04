@@ -56,6 +56,12 @@ void replay_start(void)
 void replay_vmstate_init(void)
 {
 }
+void replay_vmstate_save_begin(void)
+{
+}
+void replay_vmstate_save_end(void)
+{
+}
 
 #include "monitor/monitor.h"
 #include "monitor/hmp.h"

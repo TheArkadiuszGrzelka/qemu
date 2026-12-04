@@ -77,6 +77,25 @@ int64_t replay_save_clock(ReplayClockKind kind, int64_t clock,
                           int64_t raw_icount);
 /*! Read the specified clock from the log or return cached data */
 int64_t replay_read_clock(ReplayClockKind kind, int64_t raw_icount);
+/**
+ * replay_vmstate_save_begin: start a device state save
+ *
+ * Saving the device state (savevm, migration) is not guest input, and a
+ * replay need not save the state where the record did.  Clocks read on
+ * this thread until the matching replay_vmstate_save_end() are not
+ * written to the record and not read from the replay log: record returns
+ * the real value, replay the last value read from the log.  This is
+ * correct only for reads whose value does not reach live device state.
+ *
+ * Calls nest.  Outside record/replay they have no effect.
+ */
+void replay_vmstate_save_begin(void);
+/**
+ * replay_vmstate_save_end: end a device state save
+ *
+ * Ends the section that the matching replay_vmstate_save_begin() started.
+ */
+void replay_vmstate_save_end(void);
 /*! Saves or reads the clock depending on the current replay mode. */
 #define REPLAY_CLOCK(clock, value)                                      \
     !icount_enabled() ? (value) :                                       \

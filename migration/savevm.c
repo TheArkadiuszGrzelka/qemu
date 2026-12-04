@@ -1088,6 +1088,8 @@ static void save_section_footer(QEMUFile *f, SaveStateEntry *se)
 static int vmstate_save(QEMUFile *f, SaveStateEntry *se, JSONWriter *vmdesc,
                         Error **errp)
 {
+    bool ok;
+
     if ((!se->ops || !se->ops->save_state) && !se->vmsd) {
         return 0;
     }
@@ -1105,12 +1107,17 @@ static int vmstate_save(QEMUFile *f, SaveStateEntry *se, JSONWriter *vmdesc,
     }
 
     trace_vmstate_save(se->idstr, se->vmsd ? se->vmsd->name : "(old)");
+    /* What a device reads from the clocks here is not guest input */
+    replay_vmstate_save_begin();
     if (!se->vmsd) {
         vmstate_save_old_style(f, se, vmdesc);
+        ok = true;
     } else {
-        if (!vmstate_save_vmsd(f, se->vmsd, se->opaque, vmdesc, errp)) {
-            return -EINVAL;
-        }
+        ok = vmstate_save_vmsd(f, se->vmsd, se->opaque, vmdesc, errp);
+    }
+    replay_vmstate_save_end();
+    if (!ok) {
+        return -EINVAL;
     }
 
     trace_savevm_section_end(se->idstr, se->section_id, 0);
